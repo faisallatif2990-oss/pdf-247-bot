@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+botpic.png
+make_botpic.py
+tests/work/
+tests/*.log
