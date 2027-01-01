@@ -24,7 +24,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
-    MessageHandler, filters,
+    MessageHandler, TypeHandler, filters,
 )
 
 import convertops
@@ -41,6 +41,12 @@ WORKDIR = Path(os.environ.get("PDFBOT_WORKDIR", Path(__file__).parent / "tmp"))
 WORKDIR.mkdir(parents=True, exist_ok=True)
 MAX_DOWNLOAD_MB = 20
 MAX_UPLOAD_MB = 50
+# Bound for one processing job. If run_action() ever takes longer than
+# this, _do_process() tells the user instead of leaving "Working on it…"
+# on screen forever. 300 s matches the subprocess timeouts in pdfops /
+# convertops (Ghostscript, LibreOffice, Tesseract); nothing in any live
+# sweep has ever needed more than ~60 s.
+PROCESS_TIMEOUT_S = 300
 
 # ---------------------------------------------------------------- menu
 # (key, button label) — ORDER IS A REQUIREMENT, do not reorder.
@@ -658,6 +664,26 @@ async def process_action(update, context):
     await _do_process(update, context, session)
 
 
+async def _log_update(update, context):
+    """Log every incoming update (type + user id only, never content).
+
+    Exists so the next "bot went silent" incident is diagnosable from the
+    logs in minutes: update lines keep flowing but no processing lines
+    follow -> a handler is stuck; no update lines at all -> Telegram is
+    not delivering updates to the webhook (or the client never sent them).
+    Runs in group -1, non-blocking, so it can never delay processing.
+    """
+    user = update.effective_user
+    if update.callback_query:
+        kind = "callback"
+    elif update.message:
+        kind = "message"
+    else:
+        kind = "other"
+    log.info("update id=%s kind=%s user=%s", update.update_id, kind,
+             user.id if user else None)
+
+
 async def _do_process(update, context, session):
     msg = update.message or (update.callback_query.message if update.callback_query else None)
     if update.callback_query:
@@ -668,7 +694,16 @@ async def _do_process(update, context, session):
     else:
         await msg.reply_text("⏳ Working on it…")
     try:
-        results = await asyncio.to_thread(run_action, session)
+        results = await asyncio.wait_for(
+            asyncio.to_thread(run_action, session), timeout=PROCESS_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        log.warning("processing timed out after %ss for action=%s",
+                    PROCESS_TIMEOUT_S, session["action"])
+        await msg.reply_text(
+            "⏳ That file is taking too long to process (over 5 minutes). "
+            "Please try a smaller file, or tap /menu.")
+        cleanup_session(context)
+        return
     except PdfError as e:
         await msg.reply_text(f"❌ {e}\n\nTry again, or tap /menu to pick another tool.")
         cleanup_session(context)
@@ -774,6 +809,8 @@ def build_app():
     if not token:
         raise SystemExit("BOT_TOKEN environment variable is not set.")
     app = Application.builder().token(token).build()
+    # Inbound-update logger first (group -1, non-blocking): see _log_update.
+    app.add_handler(TypeHandler(Update, _log_update, block=False), group=-1)
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("menu", cmd_menu))
     app.add_handler(CommandHandler("cancel", cmd_cancel))

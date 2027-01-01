@@ -336,6 +336,25 @@ async def run_action_tests(fx):
         except Exception as e:
             record(f"9. Transform ({label})", False, f"{type(e).__name__}: {e}")
 
+    # 9b. Rotate 90 on the exact file the live sweep used: text.pdf built
+    # by the bot itself (Tool 6 output, 4-line test text) — the input that
+    # "hung" in the 1 Jan 2027 09:31 sweep (Tool 9).
+    t = tmpdir("transform_rot90_bot_textpdf")
+    try:
+        text_pdf = os.path.join(t, "text.pdf")
+        pdfops.text_to_pdf(
+            "PDF 247 live test - Text to PDF\n"
+            "Line 2: The quick brown fox jumps over the lazy dog.\n"
+            "Line 3: 1234567890\n"
+            "Line 4: Testing all fourteen tools, small and large.", text_pdf)
+        out, _ = (botmod.run_action(
+            sess("transform", {"op": "rot90"}, [text_pdf], t)))[0]
+        ok = pages(out) == 1 and os.path.getsize(out) > 0
+        record("9b. Transform rotate 90 on bot-made text.pdf", ok,
+               f"1-page text.pdf -> {pages(out)} page(s), {os.path.getsize(out)} bytes")
+    except Exception as e:
+        record("9b. Transform rotate 90 on bot-made text.pdf", False, f"{type(e).__name__}: {e}")
+
     # 10. PDF -> images / text / embedded images
     t = tmpdir("pdf2img_pages")
     try:
@@ -398,6 +417,22 @@ async def run_action_tests(fx):
     except Exception as e:
         record("12b. OCR — image -> text", False, f"{type(e).__name__}: {e}")
 
+    # 12c. OCR image -> text on the real RGBA mascot (botpic.png, 201,512 B)
+    # — the exact file that "hung" in the 1 Jan 2027 09:31 sweep (Tool 12).
+    # Needs Tesseract (present in the Docker image, like 12a/12b).
+    mascot = os.path.join(ROOT, "botpic.png")
+    t = tmpdir("ocr_mascot")
+    try:
+        if not os.path.exists(mascot):
+            raise FileNotFoundError("botpic.png missing from repo root")
+        out, _ = (botmod.run_action(
+            sess("ocr", {"mode": "image"}, [mascot], t)))[0]
+        txt = open(out, encoding="utf-8").read()
+        ok = "PDF" in txt
+        record("12c. OCR — image -> text on RGBA mascot", ok, f"extracted: {txt[:80]!r}")
+    except Exception as e:
+        record("12c. OCR — image -> text on RGBA mascot", False, f"{type(e).__name__}: {e}")
+
     # 13. File Converter
     conv_cases = [
         (fx["img3"], "webp", "png", "WebP -> PNG"),
@@ -434,6 +469,23 @@ async def run_action_tests(fx):
                "NOT TESTED — no HEIC fixture could be created locally (no HEIC encoder). "
                "Code path uses pillow-heif, same loader as the tested WebP/JPG paths.")
 
+    # 13b. Convert the RGBA mascot PNG -> JPG (the exact file that "hung"
+    # in the 1 Jan 2027 09:31 sweep, Tool 13). RGBA -> JPEG needs the
+    # white-background composite; a naive save raises.
+    mascot = os.path.join(ROOT, "botpic.png")
+    t = tmpdir("conv_mascot_jpg")
+    try:
+        if not os.path.exists(mascot):
+            raise FileNotFoundError("botpic.png missing from repo root")
+        out = os.path.join(t, "botpic.jpg")
+        convertops.convert_image(mascot, out, "jpg")
+        with Image.open(out) as im:
+            ok = im.format == "JPEG" and im.mode == "RGB" and os.path.getsize(out) > 0
+        record("13b. Convert RGBA mascot PNG -> JPG", ok,
+               f"output {os.path.getsize(out) / 1024:.1f} KB, JPEG/RGB")
+    except Exception as e:
+        record("13b. Convert RGBA mascot PNG -> JPG", False, f"{type(e).__name__}: {e}")
+
     # 14. Compress / Resize Images
     for q, dim in (("high", 0), ("medium", 1280), ("low", 800)):
         t = tmpdir(f"imgcomp_{q}_{dim}")
@@ -447,6 +499,23 @@ async def run_action_tests(fx):
                    f"2 images -> ZIP with {n} files, {os.path.getsize(out) / 1024:.0f} KB")
         except Exception as e:
             record(f"14. Compress images ({q}/{dim or 'orig'})", False, f"{type(e).__name__}: {e}")
+
+    # 14b. Compress/resize the RGBA mascot at Medium 70%, max 800 px (the
+    # exact settings that "hung" in the 1 Jan 2027 09:31 sweep, Tool 14).
+    mascot = os.path.join(ROOT, "botpic.png")
+    t = tmpdir("imgcomp_mascot")
+    try:
+        if not os.path.exists(mascot):
+            raise FileNotFoundError("botpic.png missing from repo root")
+        out, _ = (botmod.run_action(
+            sess("imgcompress", {"quality": "medium", "max_dim": "800"}, [mascot], t)))[0]
+        with Image.open(out) as im:
+            w, h = im.size
+            ok = im.format == "JPEG" and max(w, h) <= 800 and os.path.getsize(out) > 0
+        record("14b. Compress RGBA mascot (medium/800)", ok,
+               f"output {os.path.getsize(out) / 1024:.1f} KB, {w}x{h}")
+    except Exception as e:
+        record("14b. Compress RGBA mascot (medium/800)", False, f"{type(e).__name__}: {e}")
 
     # Error handling: corrupt PDF, bad split range, merge with 1 file
     t = tmpdir("err_corrupt")
@@ -699,6 +768,73 @@ async def run_handler_tests(fx):
     record("H7b. Aged-out download entry shows an alert",
            bool(old_cb.answered and old_cb.answer_alert),
            f"answered={old_cb.answered}, alert={old_cb.answer_alert}, text={old_cb.answer_text!r}")
+
+    # H8. Download button re-sends non-PDF results too (.txt and .docx).
+    # Regression: the 1 Jan 2027 sweep reported the button "did not visibly
+    # re-send" the .txt (Tool 10) and .docx (Tool 11) results.
+    ctx8 = FakeContext()
+    t8 = os.path.join(WORK, "dl_txt_docx")
+    shutil.rmtree(t8, ignore_errors=True)
+    os.makedirs(t8)
+    txt_path = os.path.join(t8, "extracted.txt")
+    pdfops.extract_text(fx["pdf"], txt_path)
+    docx_path = os.path.join(t8, "document.docx")
+    pdfops.pdf_to_word(fx["pdf"], docx_path)
+    ok8 = True
+    detail8 = []
+    for path in (txt_path, docx_path):
+        key = botmod._cache_result(path, "test caption")
+        msg8 = FakeMessage()
+        dl_cb = FakeCallbackQuery(f"dl:{key}", message=msg8)
+        await botmod.on_callback(FakeUpdate(callback_query=dl_cb, user=user), ctx8)
+        docs8 = [r for r in msg8.replies if r[0] == "reply_document"]
+        entry = botmod._DOWNLOAD_CACHE.get(key, {})
+        same_bytes = entry.get("data") == open(path, "rb").read()
+        good = len(docs8) == 1 and docs8[0][1] == os.path.basename(path) and same_bytes
+        ok8 = ok8 and good
+        detail8.append(f"{os.path.basename(path)}: re-sent={len(docs8) == 1}, "
+                       f"same-name={docs8[0][1] == os.path.basename(path) if docs8 else False}, "
+                       f"same-bytes={same_bytes}")
+    record("H8. Download button re-sends .txt and .docx results", ok8, "; ".join(detail8))
+
+    # H9. A processing job that never returns must time out with a clear
+    # message instead of leaving "Working on it…" on screen forever.
+    # (The 1 Jan 2027 sweep's "hangs" turned out to be undelivered
+    # updates, but an unbounded run_action could stall the bot the same
+    # way — this bounds it.)
+    import time as _time
+    orig_run = botmod.run_action
+    orig_timeout = botmod.PROCESS_TIMEOUT_S
+
+    def _slow(session):
+        _time.sleep(5)
+        return []
+
+    botmod.run_action = _slow
+    botmod.PROCESS_TIMEOUT_S = 1
+    try:
+        ctx9 = FakeContext()
+        cb = FakeCallbackQuery("act:compress")
+        await botmod.on_callback(FakeUpdate(callback_query=cb, user=user), ctx9)
+        cb2 = FakeCallbackQuery("par:level:medium", message=cb.message)
+        await botmod.on_callback(FakeUpdate(callback_query=cb2, user=user), ctx9)
+        fmsg9 = FakeMessage()
+        fmsg9.document = FakeDocument("sample.pdf", fx["pdf"])
+        fmsg9.photo = None
+        fmsg9.video = None
+        fmsg9.audio = None
+        fmsg9.voice = None
+        await botmod.on_file(FakeUpdate(message=fmsg9, user=user), ctx9)
+        cb3 = FakeCallbackQuery("process", message=fmsg9)
+        await botmod.on_callback(FakeUpdate(callback_query=cb3, user=user), ctx9)
+        timed_out = any("taking too long" in t for _, t in fmsg9.replies)
+        cleaned = "session" not in ctx9.user_data
+        record("H9. Slow processing times out with a clear message",
+               bool(timed_out and cleaned),
+               f"timeout message={timed_out}, session cleaned={cleaned}")
+    finally:
+        botmod.run_action = orig_run
+        botmod.PROCESS_TIMEOUT_S = orig_timeout
 
 
 async def main():
