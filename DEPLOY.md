@@ -51,3 +51,8 @@ Polling needs no public URL. Do **not** run polling and webhook at the same time
 - `TEST-REPORT.md` — per-function PASS/FAIL with evidence.
 - `requirements.txt`, `render.yaml`, `aptfile` — deploy config.
 - `tests/` — fixtures + work dirs used by the test harness.
+
+## Railway start-command fix (1 Jan ~06:57 PKT)
+- Deploy of commit 4178abc FAILED at container creation: Railway's service-level Start Command was `MODE=webhook WEBHOOK_URL=... python bot.py`, and Railway treated `MODE=webhook` as the executable name ("The executable `MODE=webhook` could not be found"). The Docker build itself succeeded.
+- Fix: `railway.json` in the repo root sets `deploy.startCommand` to `python bot.py`. MODE, WEBHOOK_URL and BOT_TOKEN are already Railway service variables, so no env assignment belongs in the start command. The Dockerfile CMD is also `python bot.py`.
+- If a future deploy fails the same way, the dashboard start command (Settings > Deploy) must be changed to `python bot.py` directly.
