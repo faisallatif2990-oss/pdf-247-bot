@@ -558,6 +558,8 @@ class FakeMessage:
     def __init__(self, text=""):
         self.text = text
         self.replies = []
+        self.chat_id = 123
+        self.message_id = 10
 
     async def reply_text(self, text, **kw):
         self.replies.append(("reply_text", text))
@@ -566,6 +568,12 @@ class FakeMessage:
     async def reply_document(self, doc, **kw):
         self.replies.append(("reply_document", kw.get("filename"),
                              kw.get("caption"), kw.get("reply_markup")))
+        return FakeMessage()
+
+    async def copy(self, chat_id, **kw):
+        # Stand-in for telegram.Message.copy: re-sends this message
+        # (document + caption) into the chat, with a fresh keyboard.
+        self.replies.append(("copy", chat_id, kw.get("reply_markup")))
         return FakeMessage()
 
     async def edit_text(self, text, **kw):
@@ -712,9 +720,9 @@ async def run_handler_tests(fx):
            f"bot sent {len(sent_docs)} document(s) back")
 
     # H6. Download button: every result carries a ⬇️ Download button plus a
-    # preview hint in the caption; tapping it re-sends the same file from the
-    # in-memory cache (after the on-disk session files were deleted), with
-    # the same button attached again.
+    # preview hint in the caption; tapping it re-sends the same file by
+    # COPYING the original result message (Telegram stores the file, so no
+    # server-side state is needed), with the same button attached again.
     ctx6 = FakeContext()
     cb = FakeCallbackQuery("act:compress")
     await botmod.on_callback(FakeUpdate(callback_query=cb, user=user), ctx6)
@@ -739,39 +747,57 @@ async def run_handler_tests(fx):
         if btn is not None and btn.text == "⬇️ Download" and (btn.callback_data or "").startswith("dl:"):
             dl_cb = FakeCallbackQuery(btn.callback_data, message=fmsg6)
             await botmod.on_callback(FakeUpdate(callback_query=dl_cb, user=user), ctx6)
-            docs2 = [r for r in fmsg6.replies if r[0] == "reply_document"]
-            resent = len(docs2) == 2 and docs2[1][1] == fname
-            kb2 = docs2[1][3] if len(docs2) > 1 else None
+            copies = [r for r in fmsg6.replies if r[0] == "copy"]
+            resent = len(copies) == 1
+            kb2 = copies[0][2] if copies else None
             btn2 = kb2.inline_keyboard[0][0] if kb2 is not None and kb2.inline_keyboard else None
             ok = bool(has_hint and resent and btn2 is not None
                       and btn2.callback_data == btn.callback_data)
-            detail = (f"caption hint={has_hint}, re-sent same file={resent}, "
+            detail = (f"caption hint={has_hint}, re-sent via copy={resent}, "
                       f"button re-attached={btn2 is not None and btn2.callback_data == btn.callback_data}")
         else:
             detail = f"Download button missing/wrong: {btn!r}, caption hint={has_hint}"
     record("H6. Download button re-sends the result", ok, detail)
 
-    # H7a. Download button with an unknown key answers with an alert.
+    # H7a. Download button with an unknown key still re-sends when the
+    # original message exists: the copy path needs no cache entry at all.
     ctx7 = FakeContext()
-    gone_cb = FakeCallbackQuery("dl:deadbeefcafe", message=FakeMessage())
+    m7a = FakeMessage()
+    gone_cb = FakeCallbackQuery("dl:deadbeefcafe", message=m7a)
     await botmod.on_callback(FakeUpdate(callback_query=gone_cb, user=user), ctx7)
-    record("H7a. Unknown download key shows an alert",
-           bool(gone_cb.answered and gone_cb.answer_alert
-                and gone_cb.answer_text and "expired" in gone_cb.answer_text.lower()),
-           f"answered={gone_cb.answered}, alert={gone_cb.answer_alert}, text={gone_cb.answer_text!r}")
+    copies7a = [r for r in m7a.replies if r[0] == "copy"]
+    record("H7a. Unknown download key re-sends via copy (no alert needed)",
+           bool(len(copies7a) == 1 and not gone_cb.answer_alert),
+           f"copies={len(copies7a)}, alert={gone_cb.answer_alert}")
 
-    # H7b. A cached entry past its TTL is treated as expired.
+    # H7b. A cached entry past its TTL is still re-sent via copy when the
+    # original message exists — the copy path does not depend on the cache.
     key = botmod._cache_result(fx["pdf"], "test caption")
     botmod._DOWNLOAD_CACHE[key]["ts"] -= (botmod._DOWNLOAD_TTL_S + 60)
-    old_cb = FakeCallbackQuery(f"dl:{key}", message=FakeMessage())
+    m7b = FakeMessage()
+    old_cb = FakeCallbackQuery(f"dl:{key}", message=m7b)
     await botmod.on_callback(FakeUpdate(callback_query=old_cb, user=user), ctx7)
-    record("H7b. Aged-out download entry shows an alert",
-           bool(old_cb.answered and old_cb.answer_alert),
-           f"answered={old_cb.answered}, alert={old_cb.answer_alert}, text={old_cb.answer_text!r}")
+    copies7b = [r for r in m7b.replies if r[0] == "copy"]
+    record("H7b. Aged-out download entry re-sends via copy (no alert needed)",
+           bool(len(copies7b) == 1 and not old_cb.answer_alert),
+           f"copies={len(copies7b)}, alert={old_cb.answer_alert}")
 
-    # H8. Download button re-sends non-PDF results too (.txt and .docx).
-    # Regression: the 1 Jan 2027 sweep reported the button "did not visibly
-    # re-send" the .txt (Tool 10) and .docx (Tool 11) results.
+    # H7c. With no original message (deleted) and no cache entry, the
+    # button must still answer with the expired alert — never silence.
+    gone2_cb = FakeCallbackQuery("dl:deadbeefcafe")
+    gone2_cb.message = None  # the original message is gone
+    await botmod.on_callback(FakeUpdate(callback_query=gone2_cb, user=user), ctx7)
+    record("H7c. Unknown key + no message shows an alert",
+           bool(gone2_cb.answered and gone2_cb.answer_alert
+                and gone2_cb.answer_text and "expired" in gone2_cb.answer_text.lower()),
+           f"answered={gone2_cb.answered}, alert={gone2_cb.answer_alert}, text={gone2_cb.answer_text!r}")
+
+    # H8. Download button re-sends non-PDF results too (.txt and .docx) —
+    # REGRESSION for the 1 Jan 2027 live failure: the taps did nothing
+    # because the new process (after the 10:16 deploy) held no cache entry
+    # for buttons made by the old one. The copy path needs no cache, so
+    # this test EMPTIES the cache first (simulating a restart/redeploy)
+    # and the tap must still re-send.
     ctx8 = FakeContext()
     t8 = os.path.join(WORK, "dl_txt_docx")
     shutil.rmtree(t8, ignore_errors=True)
@@ -782,20 +808,22 @@ async def run_handler_tests(fx):
     pdfops.pdf_to_word(fx["pdf"], docx_path)
     ok8 = True
     detail8 = []
+    botmod._DOWNLOAD_CACHE.clear()  # simulate a restart: no cache at all
     for path in (txt_path, docx_path):
         key = botmod._cache_result(path, "test caption")
+        botmod._DOWNLOAD_CACHE.clear()  # restart again before the tap
         msg8 = FakeMessage()
         dl_cb = FakeCallbackQuery(f"dl:{key}", message=msg8)
         await botmod.on_callback(FakeUpdate(callback_query=dl_cb, user=user), ctx8)
-        docs8 = [r for r in msg8.replies if r[0] == "reply_document"]
-        entry = botmod._DOWNLOAD_CACHE.get(key, {})
-        same_bytes = entry.get("data") == open(path, "rb").read()
-        good = len(docs8) == 1 and docs8[0][1] == os.path.basename(path) and same_bytes
+        copies8 = [r for r in msg8.replies if r[0] == "copy"]
+        kb8 = copies8[0][2] if copies8 else None
+        btn8 = kb8.inline_keyboard[0][0] if kb8 is not None and kb8.inline_keyboard else None
+        good = (len(copies8) == 1 and btn8 is not None
+                and btn8.callback_data == f"dl:{key}")
         ok8 = ok8 and good
-        detail8.append(f"{os.path.basename(path)}: re-sent={len(docs8) == 1}, "
-                       f"same-name={docs8[0][1] == os.path.basename(path) if docs8 else False}, "
-                       f"same-bytes={same_bytes}")
-    record("H8. Download button re-sends .txt and .docx results", ok8, "; ".join(detail8))
+        detail8.append(f"{os.path.basename(path)}: re-sent via copy={len(copies8) == 1}, "
+                       f"button kept={btn8 is not None and btn8.callback_data == f'dl:{key}'}")
+    record("H8. Download re-sends .txt/.docx after a restart (empty cache)", ok8, "; ".join(detail8))
 
     # H9. A processing job that never returns must time out with a clear
     # message instead of leaving "Working on it…" on screen forever.
@@ -836,6 +864,140 @@ async def run_handler_tests(fx):
         botmod.run_action = orig_run
         botmod.PROCESS_TIMEOUT_S = orig_timeout
 
+    # H10. If the copy fails (e.g. Telegram refuses it), the button must
+    # fall back to the in-memory cache; if the cache is empty too, it must
+    # show the expired alert — never go silent.
+    ctx10 = FakeContext()
+    t10 = os.path.join(WORK, "dl_fallback")
+    shutil.rmtree(t10, ignore_errors=True)
+    os.makedirs(t10)
+    fb_path = os.path.join(t10, "extracted.txt")
+    pdfops.extract_text(fx["pdf"], fb_path)
+    key10 = botmod._cache_result(fb_path, "test caption")
+
+    async def _copy_raises(chat_id, **kw):
+        raise RuntimeError("copy refused")
+
+    # (a) copy raises, cache warm -> reply_document fallback re-sends
+    m10a = FakeMessage()
+    m10a.copy = _copy_raises
+    cb10a = FakeCallbackQuery(f"dl:{key10}", message=m10a)
+    await botmod.on_callback(FakeUpdate(callback_query=cb10a, user=user), ctx10)
+    docs10a = [r for r in m10a.replies if r[0] == "reply_document"]
+    ok10a = (len(docs10a) == 1 and docs10a[0][1] == "extracted.txt"
+             and cb10a.answered and not cb10a.answer_alert)
+    # (b) copy raises, cache cold -> expired alert
+    botmod._DOWNLOAD_CACHE.clear()
+    m10b = FakeMessage()
+    m10b.copy = _copy_raises
+    cb10b = FakeCallbackQuery(f"dl:{key10}", message=m10b)
+    await botmod.on_callback(FakeUpdate(callback_query=cb10b, user=user), ctx10)
+    ok10b = bool(cb10b.answered and cb10b.answer_alert)
+    record("H10. Copy failure falls back to cache, then to the alert",
+           bool(ok10a and ok10b),
+           f"fallback re-sent={ok10a}, alert on empty cache={ok10b}")
+
+    # H11. A dl: callback must reach on_callback through the REAL
+    # python-telegram-bot dispatcher. The local harness calls on_callback
+    # directly, so a routing failure would be invisible to every other
+    # test — this is the exact local-vs-live gap behind the 1 Jan failure.
+    # Uses a dummy token and stubs the network-touching methods, so no
+    # HTTP happens.
+    import telegram as _tg
+    from telegram import Update as _Update
+    calls11 = []
+
+    async def _fake_answer(self, text=None, show_alert=False, **kw):
+        calls11.append(("answer", text, show_alert))
+        return True
+
+    async def _fake_reply_document(self, document, filename=None, caption=None,
+                                   reply_markup=None, **kw):
+        calls11.append(("reply_document", filename))
+        return None
+
+    async def _fake_copy(self, chat_id, **kw):
+        kb = kw.get("reply_markup")
+        btn = kb.inline_keyboard[0][0] if kb is not None and kb.inline_keyboard else None
+        calls11.append(("copy", chat_id, btn.callback_data if btn else None))
+        return None
+
+    # httpx reads proxy env at client build and chokes on this VM's
+    # no_proxy list; strip proxy vars for the build only.
+    _proxy_names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+                    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+    _saved_proxy = {k: os.environ.pop(k) for k in _proxy_names if k in os.environ}
+    _orig_answer = _tg.CallbackQuery.answer
+    _orig_reply_doc = _tg.Message.reply_document
+    _orig_copy = _tg.Message.copy
+    _saved_token = os.environ.get("BOT_TOKEN")
+    ok11 = False
+    detail11 = "dispatcher test did not run"
+    try:
+        _tg.CallbackQuery.answer = _fake_answer
+        _tg.Message.reply_document = _fake_reply_document
+        _tg.Message.copy = _fake_copy
+        os.environ["BOT_TOKEN"] = "123456789:" + "A" * 35
+        app11 = botmod.build_app()
+        # Skip initialize(): it calls get_me() over the network. The flag
+        # is all process_update() checks (PTB _check_initialized).
+        app11._initialized = True
+        key11 = botmod._cache_result(fx["pdf"], "test caption")
+
+        def _mk_update(bot, data, uid, with_message=True):
+            raw = {"update_id": uid,
+                   "callback_query": {
+                       "id": f"cbq{uid}",
+                       "from": {"id": 123, "is_bot": False, "first_name": "Test"},
+                       "chat_instance": "abc123",
+                       "data": data}}
+            if with_message:
+                raw["callback_query"]["message"] = {
+                    "message_id": 10, "date": 1796000000,
+                    "chat": {"id": 123, "type": "private"},
+                    "document": {"file_id": "x", "file_unique_id": "y",
+                                 "file_name": "extracted.txt"}}
+            return _Update.de_json(raw, bot)
+
+        # (a) valid dl: with message -> copy, through the real dispatcher
+        calls11.clear()
+        await app11.process_update(_mk_update(app11.bot, f"dl:{key11}", 910001))
+        await asyncio.sleep(0.2)
+        ok11a = any(k == "copy" and cb == f"dl:{key11}"
+                    for k, _, cb in calls11)
+        # (b) unknown dl: with NO message -> expired alert, via dispatcher
+        calls11.clear()
+        await app11.process_update(
+            _mk_update(app11.bot, "dl:deadbeefcafe", 910002, with_message=False))
+        await asyncio.sleep(0.2)
+        ok11b = any(k == "answer" and t and "expired" in t.lower()
+                    for k, t, *_ in calls11)
+        # (c) same as (a) but with the group -1 logger removed -> routing
+        # must not depend on it
+        app11b = botmod.build_app()
+        app11b.handlers.pop(-1, None)
+        app11b._initialized = True
+        calls11.clear()
+        await app11b.process_update(_mk_update(app11b.bot, f"dl:{key11}", 910003))
+        await asyncio.sleep(0.2)
+        ok11c = any(k == "copy" and cb == f"dl:{key11}"
+                    for k, _, cb in calls11)
+        ok11 = bool(ok11a and ok11b and ok11c)
+        detail11 = (f"dispatcher copy={ok11a}, dispatcher alert={ok11b}, "
+                    f"copy without logger={ok11c}")
+    except Exception as e:  # noqa: BLE001 - report as test failure, not crash
+        detail11 = f"dispatcher test raised {type(e).__name__}: {e}"
+    finally:
+        _tg.CallbackQuery.answer = _orig_answer
+        _tg.Message.reply_document = _orig_reply_doc
+        _tg.Message.copy = _orig_copy
+        os.environ.update(_saved_proxy)
+        if _saved_token is None:
+            os.environ.pop("BOT_TOKEN", None)
+        else:
+            os.environ["BOT_TOKEN"] = _saved_token
+    record("H11. Real dispatcher routes dl: callbacks (copy + alert)", ok11, detail11)
+
 
 async def main():
     print("== building fixtures ==")
@@ -851,7 +1013,7 @@ async def main():
         "# PDF Bot — Test Report",
         "",
         "Tested with real files, end to end, through the same `run_action()` code path the Telegram handlers call, plus mocked-Telegram handler tests.",
-        f"Date: 2027-01-01. Python {sys.version.split()[0]}. Tesseract, Ghostscript, LibreOffice, ffmpeg present.",
+        f"Date: 2027-01-01. Python {sys.version.split()[0]}. Ghostscript, LibreOffice, ffmpeg present. Tesseract NOT installed on this VM (OCR tests fail locally only; the Docker image has it).",
         "",
         f"## Summary: {passed}/{len(RESULTS)} PASS, {len(failed)} FAIL",
         "",

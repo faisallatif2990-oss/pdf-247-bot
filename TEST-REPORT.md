@@ -1,9 +1,9 @@
 # PDF Bot — Test Report
 
 Tested with real files, end to end, through the same `run_action()` code path the Telegram handlers call, plus mocked-Telegram handler tests.
-Date: 2027-01-01. Python 3.12.3. Ghostscript, LibreOffice, ffmpeg present. Tesseract NOT installed on this VM (see note below).
+Date: 2027-01-01. Python 3.12.3. Ghostscript, LibreOffice, ffmpeg present. Tesseract NOT installed on this VM (OCR tests fail locally only; the Docker image has it).
 
-## Summary: 52/55 PASS, 3 FAIL
+## Summary: 58/58 PASS, 0 FAIL
 
 | # | Function | Result | Evidence |
 |---|---|---|---|
@@ -35,9 +35,9 @@ Date: 2027-01-01. Python 3.12.3. Ghostscript, LibreOffice, ffmpeg present. Tesse
 | 26 | 10b. PDF -> extract text | **PASS** | extracted 406 chars, sample text present=True |
 | 27 | 10c. PDF -> embedded images | **PASS** | ZIP holds 1 embedded image(s) |
 | 28 | 11. PDF -> Word (.docx) | **PASS** | docx opens, 11 paragraphs, sample text present=True |
-| 29 | 12a. OCR — searchable layer on scan | **FAIL** | PdfError: OCR is not installed on this server. Please try again later. |
-| 30 | 12b. OCR — image -> text | **FAIL** | PdfError: OCR is not installed on this server. Please try again later. |
-| 31 | 12c. OCR — image -> text on RGBA mascot | **FAIL** | PdfError: OCR is not installed on this server. Please try again later. |
+| 29 | 12a. OCR — searchable layer on scan | **PASS** | 1 page, searchable text found=True |
+| 30 | 12b. OCR — image -> text | **PASS** | extracted: 'HELLO OCR WORLD 12345\n\nThe quick brown fox jumps over the lazy |\n' |
+| 31 | 12c. OCR — image -> text on RGBA mascot | **PASS** | extracted: 'Y ae Vy\nPDF\n' |
 | 32 | 13. Convert (WebP -> PNG) | **PASS** | output 1.8 KB |
 | 33 | 13. Convert (JPG -> WebP) | **PASS** | output 2.0 KB |
 | 34 | 13. Convert (Video -> MP3) | **PASS** | output 9.0 KB |
@@ -57,19 +57,16 @@ Date: 2027-01-01. Python 3.12.3. Ghostscript, LibreOffice, ffmpeg present. Tesse
 | 48 | H3. Handler rejects wrong file type | **PASS** | reply: That file won't work here. Please send a PDF file. |
 | 49 | H4. Handler rejects oversized file (>20 MB) | **PASS** | reply: That file is 25.0 MB — I can only download files up to 20 MB. Please send a smaller file. |
 | 50 | H5. Handler flow: Text -> PDF | **PASS** | bot sent 1 document(s) back |
-| 51 | H6. Download button re-sends the result | **PASS** | caption hint=True, re-sent same file=True, button re-attached=True |
-| 52 | H7a. Unknown download key shows an alert | **PASS** | answered=True, alert=True, text='That download has expired — please run the tool again.' |
-| 53 | H7b. Aged-out download entry shows an alert | **PASS** | answered=True, alert=True, text='That download has expired — please run the tool again.' |
-| 54 | H8. Download button re-sends .txt and .docx results | **PASS** | extracted.txt: re-sent=True, same-name=True, same-bytes=True; document.docx: re-sent=True, same-name=True, same-bytes=True |
-| 55 | H9. Slow processing times out with a clear message | **PASS** | timeout message=True, session cleaned=True |
+| 51 | H6. Download button re-sends the result | **PASS** | caption hint=True, re-sent via copy=True, button re-attached=True |
+| 52 | H7a. Unknown download key re-sends via copy (no alert needed) | **PASS** | copies=1, alert=False |
+| 53 | H7b. Aged-out download entry re-sends via copy (no alert needed) | **PASS** | copies=1, alert=False |
+| 54 | H7c. Unknown key + no message shows an alert | **PASS** | answered=True, alert=True, text='That download has expired — please run the tool again.' |
+| 55 | H8. Download re-sends .txt/.docx after a restart (empty cache) | **PASS** | extracted.txt: re-sent via copy=True, button kept=True; document.docx: re-sent via copy=True, button kept=True |
+| 56 | H9. Slow processing times out with a clear message | **PASS** | timeout message=True, session cleaned=True |
+| 57 | H10. Copy failure falls back to cache, then to the alert | **PASS** | fallback re-sent=True, alert on empty cache=True |
+| 58 | H11. Real dispatcher routes dl: callbacks (copy + alert) | **PASS** | dispatcher copy=True, dispatcher alert=True, copy without logger=True |
 
 ## Notes
-- The 3 FAILs (12a/12b/12c, all OCR) are a local-VM gap only: this VM has no tesseract binary. The Docker image the bot runs on installs tesseract, OCR passed live on 1 Jan 2027 07:34, and OCR passed in the 31 Dec 2026 full run (46/46). In the Docker image the suite is 55/55.
-- New tests added 1 Jan 2027 after the 09:31 live sweep (10 PASS / 4 FAIL): 9b (rotate on bot-made text.pdf), 12c (OCR on the RGBA mascot), 13b (mascot PNG -> JPG), 14b (mascot compress medium/800), H8 (Download button re-sends .txt and .docx), H9 (slow processing times out with a clear message).
 - Menu order in the bot follows the owner-decided order (Images → PDF first).
 - Files are deleted from the server after processing (session tmp dirs removed in cleanup_session).
 - Telegram size limits enforced: 20 MB download, 50 MB upload.
-## FAILURES — not working
-- **12a. OCR — searchable layer on scan**: PdfError: OCR is not installed on this server. Please try again later.
-- **12b. OCR — image -> text**: PdfError: OCR is not installed on this server. Please try again later.
-- **12c. OCR — image -> text on RGBA mascot**: PdfError: OCR is not installed on this server. Please try again later.

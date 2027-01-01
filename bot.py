@@ -746,18 +746,41 @@ async def on_callback(update, context):
         await q.answer()
         await _do_process(update, context, session)
     elif data.startswith("dl:"):
-        # Re-send a result file from the short-lived in-memory cache.
+        # Re-send a result file. PRIMARY path: copy the original result
+        # message — Telegram itself stores the file, so this needs no
+        # server-side state and keeps working after a bot restart, a
+        # redeploy, or cache expiry. (Live failure 1 Jan 2027: Download
+        # taps after the 10:16 deploy silently did nothing — the new
+        # process held no cache entry for buttons created by the old one,
+        # and the old in-memory-only design had no way to recover.)
+        # FALLBACK: the short-lived in-memory cache (e.g. if the original
+        # message was deleted). Only if both fail do we show the alert.
+        # Every path is logged: the old branch was silent on both hit and
+        # miss, which made the live failure undiagnosable from logs.
         key = data[3:]
-        entry = _DOWNLOAD_CACHE.get(key)
-        if not entry or time.time() - entry["ts"] > _DOWNLOAD_TTL_S:
-            await q.answer("That download has expired — please run the tool again.",
-                           show_alert=True)
-            return
+        copied = False
+        if q.message is not None:
+            try:
+                await q.message.copy(chat_id=q.message.chat_id,
+                                     reply_markup=_download_kb(key))
+                copied = True
+                log.info("download re-sent via copy key=%s", key)
+            except Exception:
+                log.warning("download copy failed for key=%s; trying cache",
+                            key, exc_info=True)
+        if not copied:
+            entry = _DOWNLOAD_CACHE.get(key)
+            if q.message is None or not entry or time.time() - entry["ts"] > _DOWNLOAD_TTL_S:
+                log.warning("download expired/missing key=%s", key)
+                await q.answer("That download has expired — please run the tool again.",
+                               show_alert=True)
+                return
+            await q.message.reply_document(io.BytesIO(entry["data"]),
+                                           filename=entry["filename"],
+                                           caption=entry["caption"],
+                                           reply_markup=_download_kb(key))
+            log.info("download re-sent from cache key=%s", key)
         await q.answer()
-        await q.message.reply_document(io.BytesIO(entry["data"]),
-                                       filename=entry["filename"],
-                                       caption=entry["caption"],
-                                       reply_markup=_download_kb(key))
     elif data == "cancel":
         await q.answer()
         cleanup_session(context)

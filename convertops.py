@@ -115,13 +115,26 @@ def ocr_image(in_path, out_path):
         img.save(norm, "PNG")
     except Exception:
         raise ConvError("Could not read this image. Send a JPG, PNG, WebP, BMP or TIFF image.")
-    r = subprocess.run(["tesseract", norm, "stdout", "--psm", "3"],
-                       capture_output=True, text=True, timeout=300)
+    # Tesseract's default page segmentation (PSM 3) expects document
+    # pages and finds nothing on graphics/logos with big clear text
+    # (e.g. the bot's own mascot: PSM 3 returns empty, PSM 6/11 read
+    # "PDF"). Retry with sparse-text modes before giving up, so a photo
+    # of a sign or logo works as well as a page of text.
+    text = ""
+    saw_error = False
+    for psm in ("3", "6", "11"):
+        r = subprocess.run(["tesseract", norm, "stdout", "--psm", psm],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            saw_error = True
+            continue
+        text = r.stdout.strip()
+        if text:
+            break
     os.path.exists(norm) and os.remove(norm)
-    if r.returncode != 0:
-        raise ConvError("OCR failed on this image. Try a clearer photo with good lighting.")
-    text = r.stdout.strip()
     if not text:
+        if saw_error:
+            raise ConvError("OCR failed on this image. Try a clearer photo with good lighting.")
         raise ConvError("No text found in this image. Make sure the photo is clear and contains readable text.")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(text + "\n")
