@@ -11,10 +11,12 @@ Token comes from env var BOT_TOKEN. No name is hard-coded anywhere.
 Every user file is deleted from the server after processing.
 """
 import asyncio
+import io
 import logging
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -252,6 +254,47 @@ def cleanup_session(context):
     s = context.user_data.pop("session", None)
     if s and s.get("tmp"):
         shutil.rmtree(s["tmp"], ignore_errors=True)
+
+
+# ---------------------------------------------------------------- download cache
+# Short-lived in-memory cache of result files, so the "⬇️ Download" button
+# under a result can re-send the same file after the on-disk session files
+# have been deleted. Entries expire after 15 minutes; the cache is capped
+# (10 entries, at most 50 MB per file — Telegram's own upload cap).
+_DOWNLOAD_CACHE = {}
+_DOWNLOAD_TTL_S = 15 * 60
+_DOWNLOAD_MAX_ENTRIES = 10
+
+
+def _prune_download_cache():
+    now = time.time()
+    for key in [k for k, v in _DOWNLOAD_CACHE.items()
+                if now - v["ts"] > _DOWNLOAD_TTL_S]:
+        del _DOWNLOAD_CACHE[key]
+    while len(_DOWNLOAD_CACHE) > _DOWNLOAD_MAX_ENTRIES:
+        oldest = min(_DOWNLOAD_CACHE, key=lambda k: _DOWNLOAD_CACHE[k]["ts"])
+        del _DOWNLOAD_CACHE[oldest]
+
+
+def _cache_result(path, caption):
+    """Store a result file's bytes for the Download button. Returns the key, or None."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        return None
+    key = uuid.uuid4().hex[:12]
+    _DOWNLOAD_CACHE[key] = {"data": data, "filename": os.path.basename(path),
+                            "caption": caption, "ts": time.time()}
+    _prune_download_cache()
+    return key
+
+
+def _download_kb(key):
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("⬇️ Download", callback_data=f"dl:{key}")]])
 
 
 def menu_markup():
@@ -636,9 +679,13 @@ async def _do_process(update, context, session):
         cleanup_session(context)
         return
     for path, caption in results:
+        caption = caption + "\n\n👆 Tap the file above to preview it, or tap ⬇️ Download to get it again."
+        key = _cache_result(path, caption)
+        kb = _download_kb(key) if key else None
         try:
             with open(path, "rb") as f:
-                await msg.reply_document(f, filename=os.path.basename(path), caption=caption)
+                await msg.reply_document(f, filename=os.path.basename(path),
+                                         caption=caption, reply_markup=kb)
         except Exception as e:
             log.exception("send failed: %s", e)
             await msg.reply_text("❌ I made the file but couldn't send it (Telegram limit). Try a smaller file.")
@@ -663,6 +710,19 @@ async def on_callback(update, context):
         session["params"]["target"] = data[4:]
         await q.answer()
         await _do_process(update, context, session)
+    elif data.startswith("dl:"):
+        # Re-send a result file from the short-lived in-memory cache.
+        key = data[3:]
+        entry = _DOWNLOAD_CACHE.get(key)
+        if not entry or time.time() - entry["ts"] > _DOWNLOAD_TTL_S:
+            await q.answer("That download has expired — please run the tool again.",
+                           show_alert=True)
+            return
+        await q.answer()
+        await q.message.reply_document(io.BytesIO(entry["data"]),
+                                       filename=entry["filename"],
+                                       caption=entry["caption"],
+                                       reply_markup=_download_kb(key))
     elif data == "cancel":
         await q.answer()
         cleanup_session(context)

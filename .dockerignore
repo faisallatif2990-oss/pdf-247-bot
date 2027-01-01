@@ -1,0 +1,14 @@
+# Keep secrets and local-only files OUT of the Docker image.
+# .env holds BOT_TOKEN — it must never be copied into an image layer.
+.git
+.env
+.venv
+__pycache__
+*.pyc
+tests
+test-files
+tmp
+probe_*.py
+railway_set_token.py
+verify_vars.py
+check_webhook.py

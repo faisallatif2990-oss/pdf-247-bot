@@ -3,7 +3,7 @@
 Tested with real files, end to end, through the same `run_action()` code path the Telegram handlers call, plus mocked-Telegram handler tests.
 Date: 2027-01-01. Python 3.12.3. Tesseract, Ghostscript, LibreOffice, ffmpeg present.
 
-## Summary: 46/46 PASS, 0 FAIL
+## Summary: 49/49 PASS, 0 FAIL
 
 | # | Function | Result | Evidence |
 |---|---|---|---|
@@ -53,6 +53,9 @@ Date: 2027-01-01. Python 3.12.3. Tesseract, Ghostscript, LibreOffice, ffmpeg pre
 | 44 | H3. Handler rejects wrong file type | **PASS** | reply: That file won't work here. Please send a PDF file. |
 | 45 | H4. Handler rejects oversized file (>20 MB) | **PASS** | reply: That file is 25.0 MB — I can only download files up to 20 MB. Please send a smaller file. |
 | 46 | H5. Handler flow: Text -> PDF | **PASS** | bot sent 1 document(s) back |
+| 47 | H6. Download button re-sends the result | **PASS** | caption hint=True, re-sent same file=True, button re-attached=True |
+| 48 | H7a. Unknown download key shows an alert | **PASS** | answered=True, alert=True, text='That download has expired — please run the tool again.' |
+| 49 | H7b. Aged-out download entry shows an alert | **PASS** | answered=True, alert=True, text='That download has expired — please run the tool again.' |
 
 ## Notes
 - Menu order in the bot follows the owner-decided order (Images → PDF first).

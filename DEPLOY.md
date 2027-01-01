@@ -1,6 +1,9 @@
 # Deploy — Telegram Documents Bot
 
-**Status: code complete and tested (46/46 PASS, see TEST-REPORT.md). Nothing is deployed yet — deployment needs the owner's sign-in and the bot's final name/token. No hosting account has been created.**
+**Status: code complete and tested (49/49 PASS, see TEST-REPORT.md). Deployed on Railway from this repo.**
+
+## 2027-01-01 fix — Railway Dockerfile (live sweep found 3 tools broken)
+A live sweep on 1 Jan 2027 (11/14 PASS) found Compress PDF, Office → PDF and OCR all failing on Railway: Railway's default Railpack build installs no system packages, so Ghostscript, LibreOffice and Tesseract were missing. Fix: a `Dockerfile` in the repo root installs ghostscript, libreoffice-writer/calc/impress, tesseract-ocr (+eng), ffmpeg and fonts on `python:3.12-slim`, then `pip install -r requirements.txt`, then `python bot.py` in webhook mode (`MODE`, `WEBHOOK_URL`, `BOT_TOKEN`, `$PORT` all come from Railway env vars). Railway auto-detects the Dockerfile. `.dockerignore` keeps `.env` (the token) and local helper scripts out of the image. Also fixed in the same change: an inline "⬇️ Download" button under every result file (re-sends from a 15-minute in-memory cache, same button re-attached) plus a "tap the file to preview" caption line; `import fitz` replaced with `import pymupdf` (deprecation warning seen in live logs). Tests: 49/49 PASS locally with the real system tools, including the 3 fixed paths and 3 new Download-button tests (H6, H7a, H7b). Live retest of the 3 tools + Download button still needed after Railway redeploys.
 
 ## What you need first
 1. **Bot token from BotFather** — the name round is still running separately. Once the name is picked: in Telegram, open @BotFather → `/newbot` → display name + username (must end in `bot`) → BotFather replies with the token. The token goes in as an environment variable only — never in code, never in a screenshot.

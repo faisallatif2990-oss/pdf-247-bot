@@ -17,7 +17,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import fitz
+import pymupdf  # PyMuPDF
 from PIL import Image, ImageDraw
 
 import bot as botmod
@@ -61,7 +61,7 @@ def fixture_paths():
     imo.save(ocr_img, "PNG")
     # --- text PDF (3 pages)
     text_pdf = os.path.join(FIX, "sample.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(3):
         page = doc.new_page(width=595, height=842)
         page.insert_text((72, 100), f"Sample PDF page {i + 1} of 3", fontsize=14)
@@ -71,7 +71,7 @@ def fixture_paths():
     doc.close()
     # --- second PDF (2 pages)
     text_pdf2 = os.path.join(FIX, "sample2.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(2):
         page = doc.new_page(width=595, height=842)
         page.insert_text((72, 100), f"Second document page {i + 1}", fontsize=14)
@@ -79,17 +79,17 @@ def fixture_paths():
     doc.close()
     # --- image-only PDF (scanned look, no text layer)
     scan_pdf = os.path.join(FIX, "scan.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
-    page.insert_image(fitz.Rect(72, 72, 523, 195), filename=ocr_img)
+    page.insert_image(pymupdf.Rect(72, 72, 523, 195), filename=ocr_img)
     doc.save(scan_pdf)
     doc.close()
     # --- PDF with an embedded image (for extract images)
     img_pdf = os.path.join(FIX, "with_image.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 100), "A PDF that contains a picture below.", fontsize=12)
-    page.insert_image(fitz.Rect(72, 150, 400, 400), filename=img1)
+    page.insert_image(pymupdf.Rect(72, 150, 400, 400), filename=img1)
     doc.save(img_pdf)
     doc.close()
     # --- Office files
@@ -148,10 +148,10 @@ def fixture_paths():
     dr.text((200, 1500), "REALISTIC TEST PHOTO", fill=(255, 255, 255))
     grad.save(big_photo, "JPEG", quality=95)
     big_pdf = os.path.join(FIX, "big.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     for _ in range(3):
         page = doc.new_page(width=595, height=842)
-        page.insert_image(fitz.Rect(36, 36, 559, 700), filename=big_photo)
+        page.insert_image(pymupdf.Rect(36, 36, 559, 700), filename=big_photo)
     doc.save(big_pdf)
     doc.close()
     # --- corrupt PDF
@@ -169,11 +169,11 @@ def fixture_paths():
 
 
 def pages(path):
-    return len(fitz.open(path))
+    return len(pymupdf.open(path))
 
 
 def has_text(path, needle):
-    doc = fitz.open(path)
+    doc = pymupdf.open(path)
     t = "".join(p.get_text() for p in doc)
     doc.close()
     return needle in t
@@ -495,7 +495,8 @@ class FakeMessage:
         return FakeMessage(text)
 
     async def reply_document(self, doc, **kw):
-        self.replies.append(("reply_document", kw.get("filename")))
+        self.replies.append(("reply_document", kw.get("filename"),
+                             kw.get("caption"), kw.get("reply_markup")))
         return FakeMessage()
 
     async def edit_text(self, text, **kw):
@@ -508,9 +509,13 @@ class FakeCallbackQuery:
         self.data = data
         self.message = message or FakeMessage()
         self.answered = False
+        self.answer_text = None
+        self.answer_alert = False
 
-    async def answer(self):
+    async def answer(self, text=None, show_alert=False):
         self.answered = True
+        self.answer_text = text
+        self.answer_alert = show_alert
 
     async def edit_message_text(self, text, **kw):
         self.message.replies.append(("edit_text", text))
@@ -636,6 +641,64 @@ async def run_handler_tests(fx):
     sent_docs = [r for r in tmsg.replies if r[0] == "reply_document"]
     record("H5. Handler flow: Text -> PDF", len(sent_docs) == 1,
            f"bot sent {len(sent_docs)} document(s) back")
+
+    # H6. Download button: every result carries a ⬇️ Download button plus a
+    # preview hint in the caption; tapping it re-sends the same file from the
+    # in-memory cache (after the on-disk session files were deleted), with
+    # the same button attached again.
+    ctx6 = FakeContext()
+    cb = FakeCallbackQuery("act:compress")
+    await botmod.on_callback(FakeUpdate(callback_query=cb, user=user), ctx6)
+    cb2 = FakeCallbackQuery("par:level:medium", message=cb.message)
+    await botmod.on_callback(FakeUpdate(callback_query=cb2, user=user), ctx6)
+    fmsg6 = FakeMessage()
+    fmsg6.document = FakeDocument("sample.pdf", fx["pdf"])
+    fmsg6.photo = None
+    fmsg6.video = None
+    fmsg6.audio = None
+    fmsg6.voice = None
+    await botmod.on_file(FakeUpdate(message=fmsg6, user=user), ctx6)
+    cb3 = FakeCallbackQuery("process", message=fmsg6)
+    await botmod.on_callback(FakeUpdate(callback_query=cb3, user=user), ctx6)
+    docs = [r for r in fmsg6.replies if r[0] == "reply_document"]
+    ok = False
+    detail = "no document sent"
+    if docs:
+        fname, caption, kb = docs[0][1], docs[0][2], docs[0][3]
+        has_hint = bool(caption) and "Tap the file above to preview it" in caption
+        btn = kb.inline_keyboard[0][0] if kb is not None and kb.inline_keyboard else None
+        if btn is not None and btn.text == "⬇️ Download" and (btn.callback_data or "").startswith("dl:"):
+            dl_cb = FakeCallbackQuery(btn.callback_data, message=fmsg6)
+            await botmod.on_callback(FakeUpdate(callback_query=dl_cb, user=user), ctx6)
+            docs2 = [r for r in fmsg6.replies if r[0] == "reply_document"]
+            resent = len(docs2) == 2 and docs2[1][1] == fname
+            kb2 = docs2[1][3] if len(docs2) > 1 else None
+            btn2 = kb2.inline_keyboard[0][0] if kb2 is not None and kb2.inline_keyboard else None
+            ok = bool(has_hint and resent and btn2 is not None
+                      and btn2.callback_data == btn.callback_data)
+            detail = (f"caption hint={has_hint}, re-sent same file={resent}, "
+                      f"button re-attached={btn2 is not None and btn2.callback_data == btn.callback_data}")
+        else:
+            detail = f"Download button missing/wrong: {btn!r}, caption hint={has_hint}"
+    record("H6. Download button re-sends the result", ok, detail)
+
+    # H7a. Download button with an unknown key answers with an alert.
+    ctx7 = FakeContext()
+    gone_cb = FakeCallbackQuery("dl:deadbeefcafe", message=FakeMessage())
+    await botmod.on_callback(FakeUpdate(callback_query=gone_cb, user=user), ctx7)
+    record("H7a. Unknown download key shows an alert",
+           bool(gone_cb.answered and gone_cb.answer_alert
+                and gone_cb.answer_text and "expired" in gone_cb.answer_text.lower()),
+           f"answered={gone_cb.answered}, alert={gone_cb.answer_alert}, text={gone_cb.answer_text!r}")
+
+    # H7b. A cached entry past its TTL is treated as expired.
+    key = botmod._cache_result(fx["pdf"], "test caption")
+    botmod._DOWNLOAD_CACHE[key]["ts"] -= (botmod._DOWNLOAD_TTL_S + 60)
+    old_cb = FakeCallbackQuery(f"dl:{key}", message=FakeMessage())
+    await botmod.on_callback(FakeUpdate(callback_query=old_cb, user=user), ctx7)
+    record("H7b. Aged-out download entry shows an alert",
+           bool(old_cb.answered and old_cb.answer_alert),
+           f"answered={old_cb.answered}, alert={old_cb.answer_alert}, text={old_cb.answer_text!r}")
 
 
 async def main():

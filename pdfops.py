@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zipfile
 
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 from pypdf import PdfReader, PdfWriter
 
 MAX_DOWNLOAD_MB = 20
@@ -55,8 +55,8 @@ def images_to_pdf(image_paths, out_path, page_size="a4", quality="high"):
     if not image_paths:
         raise PdfError("No images received. Please send at least one image.")
     q = {"high": 95, "medium": 80, "low": 60}.get(quality, 95)
-    doc = fitz.open()
-    a4 = fitz.Rect(0, 0, 595, 842)  # A4 in points
+    doc = pymupdf.open()
+    a4 = pymupdf.Rect(0, 0, 595, 842)  # A4 in points
     for p in image_paths:
         # Pillow reads every format we accept (JPG/PNG/WebP/BMP/TIFF/HEIC/GIF)
         from PIL import Image
@@ -74,7 +74,7 @@ def images_to_pdf(image_paths, out_path, page_size="a4", quality="high"):
             iw, ih = img.size
             scale = min((595 - 36) / iw, (842 - 36) / ih)
             w, h = iw * scale, ih * scale
-            rect = fitz.Rect((595 - w) / 2, (842 - h) / 2, (595 + w) / 2, (842 + h) / 2)
+            rect = pymupdf.Rect((595 - w) / 2, (842 - h) / 2, (595 + w) / 2, (842 + h) / 2)
             page.insert_image(rect, stream=buf.getvalue())
         else:  # photo size: page = image size at 72 dpi, capped
             iw, ih = img.size
@@ -83,7 +83,7 @@ def images_to_pdf(image_paths, out_path, page_size="a4", quality="high"):
                 scale = 2000 / max(iw, ih)
             w, h = iw * scale, ih * scale
             page = doc.new_page(width=w, height=h)
-            page.insert_image(fitz.Rect(0, 0, w, h), stream=buf.getvalue())
+            page.insert_image(pymupdf.Rect(0, 0, w, h), stream=buf.getvalue())
     doc.save(out_path, garbage=4, deflate=True)
     doc.close()
     _check_upload_size(out_path)
@@ -194,11 +194,11 @@ def crop_pdf(pdf_path, out_path, margin_pct):
     _check_pdf(pdf_path)
     if not (0 < margin_pct < 45):
         raise PdfError("Crop margin must be between 1 and 44 percent.")
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     for page in doc:
         r = page.rect
         mx, my = r.width * margin_pct / 100, r.height * margin_pct / 100
-        page.set_cropbox(fitz.Rect(r.x0 + mx, r.y0 + my, r.x1 - mx, r.y1 - my))
+        page.set_cropbox(pymupdf.Rect(r.x0 + mx, r.y0 + my, r.x1 - mx, r.y1 - my))
     doc.save(out_path, garbage=4, deflate=True)
     doc.close()
     _check_upload_size(out_path)
@@ -211,12 +211,12 @@ def scale_pdf(pdf_path, out_path, pct):
     if pct not in (50, 75, 125, 150, 200):
         raise PdfError("Scale must be 50, 75, 125, 150 or 200 percent.")
     factor = pct / 100.0
-    src = fitz.open(pdf_path)
-    out = fitz.open()
+    src = pymupdf.open(pdf_path)
+    out = pymupdf.open()
     for page in src:
         r = page.rect
         new = out.new_page(width=r.width * factor, height=r.height * factor)
-        new.show_pdf_page(fitz.Rect(0, 0, r.width * factor, r.height * factor), src, page.number)
+        new.show_pdf_page(pymupdf.Rect(0, 0, r.width * factor, r.height * factor), src, page.number)
     out.save(out_path, garbage=4, deflate=True)
     src.close()
     out.close()
@@ -229,22 +229,22 @@ def watermark_pdf(pdf_path, out_path, text, add_numbers=True):
     _check_pdf(pdf_path)
     if not text or len(text) > 60:
         raise PdfError("Watermark text must be 1-60 characters.")
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     total = len(doc)
     for i, page in enumerate(doc):
         r = page.rect
         # diagonal watermark, light grey, rotated 45 deg around the page centre
         cx, cy = r.width / 2, r.height / 2
-        tlen = fitz.get_text_length(text, fontname="helv", fontsize=48)
+        tlen = pymupdf.get_text_length(text, fontname="helv", fontsize=48)
         page.insert_text(
-            fitz.Point(cx - tlen / 2, cy), text, fontsize=48, fontname="helv",
+            pymupdf.Point(cx - tlen / 2, cy), text, fontsize=48, fontname="helv",
             color=(0.8, 0.8, 0.8),
-            morph=(fitz.Point(cx, cy), fitz.Matrix(45)),
+            morph=(pymupdf.Point(cx, cy), pymupdf.Matrix(45)),
             overlay=True,
         )
         if add_numbers:
             page.insert_textbox(
-                fitz.Rect(r.x0, r.y1 - 30, r.x1, r.y1 - 10),
+                pymupdf.Rect(r.x0, r.y1 - 30, r.x1, r.y1 - 10),
                 f"{i + 1} / {total}", fontsize=10, fontname="helv",
                 color=(0.4, 0.4, 0.4), align=1, overlay=True,
             )
@@ -291,7 +291,7 @@ def decrypt_pdf(pdf_path, out_path, password):
 def pdf_to_images(pdf_path, out_dir, dpi=150):
     _check_pdf(pdf_path)
     os.makedirs(out_dir, exist_ok=True)
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     paths = []
     for i, page in enumerate(doc):
         pix = page.get_pixmap(dpi=dpi)
@@ -304,7 +304,7 @@ def pdf_to_images(pdf_path, out_dir, dpi=150):
 
 def extract_text(pdf_path, out_path):
     _check_pdf(pdf_path)
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     parts = []
     for i, page in enumerate(doc):
         parts.append(f"----- Page {i + 1} -----\n{page.get_text()}")
@@ -321,18 +321,18 @@ def extract_text(pdf_path, out_path):
 def extract_images(pdf_path, out_dir):
     _check_pdf(pdf_path)
     os.makedirs(out_dir, exist_ok=True)
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     paths = []
     n = 0
     for pno, page in enumerate(doc):
         for img in page.get_images(full=True):
             xref = img[0]
             try:
-                pix = fitz.Pixmap(doc, xref)
+                pix = pymupdf.Pixmap(doc, xref)
             except Exception:
                 continue
             if pix.n > 4:
-                pix = fitz.Pixmap(fitz.csRGB, pix)
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
             n += 1
             p = os.path.join(out_dir, f"image-{pno + 1}-{n}.png")
             pix.save(p)
@@ -355,7 +355,7 @@ def zip_files(paths, zip_path):
 def text_to_pdf(text, out_path):
     if not text or not text.strip():
         raise PdfError("Send some text first — an empty message makes an empty PDF.")
-    doc = fitz.open()
+    doc = pymupdf.open()
     lines = text.split("\n")
     page = doc.new_page(width=595, height=842)
     y = 56
